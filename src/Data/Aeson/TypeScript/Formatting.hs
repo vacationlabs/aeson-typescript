@@ -22,6 +22,9 @@ formatTSDeclarations = formatTSDeclarations' defaultFormattingOptions
 
 -- | Format a single TypeScript declaration. This version accepts a FormattingOptions object in case you want more control over the output.
 formatTSDeclaration :: FormattingOptions -> TSDeclaration -> String
+-- Skip redundant type alias when it points to a single alternative with the same name
+-- (e.g., "type Passenger = Passenger" is redundant when "interface Passenger" exists)
+formatTSDeclaration _ (TSTypeAlternatives name _ [single] _) | name == single = ""
 formatTSDeclaration (FormattingOptions {..}) (TSTypeAlternatives name genericVariables names maybeDoc) =
   makeDocPrefix maybeDoc <> mainDeclaration
   where
@@ -57,7 +60,7 @@ formatTSDeclaration (FormattingOptions {..}) (TSInterfaceDeclaration interfaceNa
 #{ls}
 }|] where
       ls = T.intercalate "\n" $ [indentTo numIndentSpaces (T.pack (formatTSField member <> ";")) | member <- members]
-      modifiedInterfaceName = (\(li, name) -> li <> interfaceNameModifier name) . splitAt 1 $ interfaceName
+      modifiedInterfaceName = interfaceNameModifier interfaceName
 
       formatTSField :: TSField -> String
       formatTSField (TSField optional name typ maybeDoc') = makeDocPrefix maybeDoc' <> [i|#{name}#{if optional then ("?" :: String) else ""}: #{typ}|]

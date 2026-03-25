@@ -112,6 +112,41 @@ main = putStrLn $ formatTSDeclarations (
 Now you can generate the types by running `stack runhaskell tsdef/Main.hs > types.d.ts`. I like to make this an automatic step in my Gulpfile, Webpack config, etc.
 
 
+# VacationLabs fork changes
+
+This fork includes the following changes (branch `vl`):
+
+## No more `I`-prefix on interfaces
+
+Previously, `deriveTypeScript` generated an `I`-prefixed interface and a type alias:
+
+```typescript
+type Passenger = IPassenger;
+interface IPassenger { name: string; ... }
+```
+
+This fork generates a single interface directly:
+
+```typescript
+interface Passenger { name: string; ... }
+```
+
+The `I`-prefix convention is outdated in modern TypeScript. To restore the old behavior, set `interfaceNameModifier = ("I" <>)` in your `FormattingOptions`.
+
+## Exported `TSDeclaration` and `TSField` constructors
+
+All constructors of `TSDeclaration` (`TSInterfaceDeclaration`, `TSTypeAlternatives`, `TSRawDeclaration`) and `TSField` are now exported, enabling manual `TypeScript` instances for types with custom JSON codecs.
+
+## `deriveTypeScriptForAlias` for Poly type aliases
+
+New function for generating TypeScript from type aliases over polymorphic record types (common in Opaleye, Persistent):
+
+```haskell
+-- Given: type Itinerary = ItineraryPoly ItineraryId ClientId Text ...
+$(deriveTypeScriptForAlias myOptions ''Itinerary)
+-- Generates: interface Itinerary { id: number; client_id: number; name: string; ... }
+```
+
 # See also
 
 If you want a more opinionated web framework for generating APIs, check out [servant](http://haskell-servant.readthedocs.io/en/stable/). If you use Servant, you may enjoy [servant-typescript](https://github.com/codedownio/servant-typescript), which is based on `aeson-typescript`! This companion package also has the advantage of magically collecting all the types used in your API, so you don't have to list them out manually.

@@ -104,13 +104,15 @@ main = putStrLn $ 'formatTSDeclarations' (
 module Data.Aeson.TypeScript.TH (
   deriveTypeScript
   , deriveTypeScript'
+  , deriveTypeScriptForAlias
   , deriveTypeScriptLookupType
 
   -- * The main typeclass
   , TypeScript(..)
   , TSType(..)
 
-  , TSDeclaration(TSRawDeclaration)
+  , TSDeclaration(..)
+  , TSField(..)
 
   -- * Formatting declarations
   , formatTSDeclarations
@@ -305,7 +307,7 @@ handleConstructor (ExtraTypeScriptOptions {..}) options (DatatypeInfo {..}) gene
           tell [ExtraDecl decl]
 
     -- * Type declaration to use
-    interfaceName = "I" <> (lastNameComponent' $ constructorName ci)
+    interfaceName = lastNameComponent' $ constructorName ci
 
     tupleEncoding =
       lift [|TSTypeAlternatives $(TH.stringE interfaceName)
@@ -361,3 +363,83 @@ deriveTypeScript :: Options
                  -- ^ Name of the type for which to generate a 'TypeScript' instance declaration.
                  -> Q [Dec]
 deriveTypeScript options name = deriveTypeScript' options name defaultExtraTypeScriptOptions
+
+-- | Generates a 'TypeScript' instance declaration for a type alias over a
+-- polymorphic record type (e.g., @type Itinerary = ItineraryPoly Id ClientId Text ...@).
+--
+-- Standard 'deriveTypeScript' can't handle type aliases because 'reifyDatatype'
+-- only works on data\/newtype declarations. This function reifies the alias to
+-- get the concrete types, reifies the underlying Poly type to get field names,
+-- and generates an interface declaration.
+--
+-- Usage:
+--
+-- @
+-- $(deriveTypeScriptForAlias myOptions ''Itinerary)
+-- @
+deriveTypeScriptForAlias :: Options -> Name -> Q [Dec]
+deriveTypeScriptForAlias options aliasName = do
+  -- Reify the type alias
+  aliasInfo <- reify aliasName
+  (polyName, concreteTypes) <- case aliasInfo of
+    TyConI (TySynD _ _ body) -> case unfoldAppTs body of
+      (ConT poly : rest) -> pure (poly, rest)
+      _ -> fail $ "deriveTypeScriptForAlias: " <> show aliasName <> " is not an application of a named type constructor"
+    _ -> fail $ "deriveTypeScriptForAlias: " <> show aliasName <> " is not a type synonym"
+
+  -- Reify the Poly data type to get field names
+  polyDti <- reifyDatatype polyName
+  let ci = head (datatypeCons polyDti)
+  fieldNames <- case constructorVariant ci of
+    RecordConstructor names -> pure names
+    _ -> fail $ "deriveTypeScriptForAlias: " <> show polyName <> " does not have a record constructor"
+
+  let numTypeVars = length (datatypeVars polyDti)
+  when (length concreteTypes /= numTypeVars) $
+    fail $ "deriveTypeScriptForAlias: type parameter count mismatch: " <> show polyName
+      <> " has " <> show numTypeVars <> " type params but alias provides " <> show (length concreteTypes)
+
+  let aliasStr = nameBase aliasName
+      labelMod = fieldLabelModifier options
+      fieldsWithTypes = zip fieldNames concreteTypes
+
+  -- Build TSField expressions for each field
+  tsFieldExps <- forM fieldsWithTypes $ \(fieldName, fieldType) -> do
+    let tsFieldName = labelMod (nameBase fieldName)
+    case fieldType of
+      (AppT (ConT maybeName) innerType) | maybeName == ''Maybe && not (omitNothingFields options) -> do
+        -- Maybe with omitNothingFields=False → T | null, not optional
+        typeStr <- [| $(getTypeAsStringExp innerType) <> " | null" |]
+        [| TSField False $(TH.stringE tsFieldName) $(return typeStr) Nothing |]
+      _ -> do
+        typeStr <- getTypeAsStringExp fieldType
+        optBool <- getOptionalAsBoolExp fieldType
+        [| TSField $(return optBool) $(TH.stringE tsFieldName) $(return typeStr) Nothing |]
+
+  let interfaceName = aliasStr
+
+  -- Build the instance
+  declarationsFunctionBody <- [|
+    [ TSTypeAlternatives $(TH.stringE aliasStr) [] [$(TH.stringE interfaceName)] Nothing
+    , TSInterfaceDeclaration $(TH.stringE interfaceName) [] $(return $ ListE tsFieldExps) Nothing
+    ] |]
+
+  getParentTypesExp <- listE [ [|TSType (Proxy :: Proxy $(return t))|] | t <- concreteTypes ]
+
+  getTypeScriptTypeExp <- TH.stringE aliasStr
+
+  let context = L.nub [AppT (ConT ''TypeScript) t | t <- concreteTypes, hasFreeTypeVariable t]
+
+  -- Build the instance declaration
+  inst <- instanceD (cxt (fmap return context))
+    (appT (conT ''TypeScript) (conT aliasName))
+    [ funD 'getTypeScriptType [clause [wildP] (normalB (return getTypeScriptTypeExp)) []]
+    , funD 'getTypeScriptDeclarations [clause [wildP] (normalB (return declarationsFunctionBody)) []]
+    , funD 'getParentTypes [clause [wildP] (normalB (return getParentTypesExp)) []]
+    ]
+  pure [inst]
+
+  where
+    unfoldAppTs :: Type -> [Type]
+    unfoldAppTs (AppT f x) = unfoldAppTs f ++ [x]
+    unfoldAppTs t = [t]
